@@ -766,18 +766,30 @@ LocalTime parseOptionalTime(String timeStr) {
 }
 
 void printEntryTable(List<TimeEntry> entries) {
+    var sorted = entries.stream()
+        .sorted((a, b) -> {
+            int cmp = a.date() != null && b.date() != null ? a.date().compareTo(b.date()) : 0;
+            if (cmp != 0) return cmp;
+            if (a.startTime() == null && b.startTime() == null) return 0;
+            if (a.startTime() == null) return 1;
+            if (b.startTime() == null) return -1;
+            return a.startTime().compareTo(b.startTime());
+        })
+        .toList();
     Log.user("%-12s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
         "Date", "From", "To", "Project", "Task", "Hours", "Description"));
     Log.user("-".repeat(80));
-    for (var e : entries) {
+    for (var e : sorted) {
+        var isVacation = "DE0031".equals(e.timeType());
         var fromStr = e.startTime() != null ? e.startTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
         var toStr = e.endTime() != null ? e.endTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
+        var descStr = isVacation ? "** VACATION **" : (e.description() != null ? e.description() : "");
         IO.println("%-12s  %-7s  %-7s  %-12s  %-8s  %5.2f  %s".formatted(
             e.date(), fromStr, toStr,
             e.projectId() != null ? e.projectId() : "-",
             e.taskId() != null ? e.taskId() : "-",
             e.duration(),
-            e.description() != null ? e.description() : ""));
+            descStr));
     }
 }
 
