@@ -1,0 +1,144 @@
+<mxfile>
+  <diagram name="Overview" id="diag1">
+    <mxGraphModel dx="1024" dy="768" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- Container: sap-time (Java 25 Script) -->
+        <mxCell id="100" value="sap-time (Java 25 Script)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=6;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#000000;fontSize=14;fontStyle=1;container=1;collapsible=0;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="180" y="120" width="800" height="520" as="geometry"/>
+        </mxCell>
+
+        <!-- Boundary: CLI (blue) -->
+        <mxCell id="10" value="Arg Parser&lt;br&gt;(zargs)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="40" y="60" width="160" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="11" value="Command&lt;br&gt;Dispatch" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="40" y="160" width="160" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- Control (green) -->
+        <mxCell id="20" value="TimeRecording&lt;br&gt;Controller" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="300" y="60" width="180" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="21" value="Timesheet&lt;br&gt;Assembler" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="300" y="160" width="180" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="22" value="Query&lt;br&gt;Handler" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="300" y="260" width="180" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- Boundary: SOAP (orange) -->
+        <mxCell id="30" value="TimeReport&lt;br&gt;Service" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="580" y="60" width="180" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="31" value="SOAP Client&lt;br&gt;(java.net.http)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="580" y="160" width="180" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="32" value="XML Helper&lt;br&gt;(javax.xml)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="580" y="260" width="180" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- Entity (yellow, bottom) -->
+        <mxCell id="40" value="TimeEntry" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="220" y="420" width="140" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="41" value="TimeSheet" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="400" y="420" width="140" height="50" as="geometry"/>
+        </mxCell>
+
+        <!-- Infra (purple) -->
+        <mxCell id="50" value="Config&lt;br&gt;(zcfg)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="40" y="360" width="140" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="51" value="Logger&lt;br&gt;(zcl)" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="100">
+          <mxGeometry x="40" y="440" width="140" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- External: Terminal/User (gray, left outside container) -->
+        <mxCell id="2" value="Terminal / User" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#000000;fontSize=13;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry x="10" y="240" width="140" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- External: SAP ByD (gray, right outside container) -->
+        <mxCell id="3" value="SAP ByD&lt;br&gt;ManageTimeReport" style="rounded=1;whiteSpace=wrap;html=1;shadow=1;arcSize=10;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#000000;fontSize=13;fontStyle=1;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="240" width="160" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- Edges: User -> CLI -->
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="2" target="10" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- CLI: Arg Parser -> Command Dispatch -->
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="10" target="11" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Command Dispatch -> Controller -->
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="11" target="20" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Controller -> Assembler -->
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="20" target="21" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Controller -> QueryHandler -->
+        <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="20" target="22" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Controller -> TimeReportService -->
+        <mxCell id="e6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="20" target="30" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- TimeReportService -> SoapClient -->
+        <mxCell id="e7" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="30" target="31" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- SoapClient -> XmlHelper -->
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="31" target="32" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- SoapClient -> SAP ByD -->
+        <mxCell id="e9" value="SOAP/HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#000000;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;" edge="1" source="31" target="3" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Config -> Controller (dashed) -->
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#9673a6;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;dashed=1;" edge="1" source="50" target="20" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Config -> SoapClient (dashed) -->
+        <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;strokeColor=#9673a6;fontColor=#000000;fontSize=11;fontStyle=0;endArrow=block;endFill=1;shadow=0;dashed=1;" edge="1" source="50" target="31" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- Layer Labels -->
+        <mxCell id="lbl1" value="Boundary" style="text;html=1;align=center;verticalAlign=middle;resizable=0;points=[];autosize=1;fontColor=#6c8ebf;fontSize=11;fontStyle=1;" vertex="1" parent="100">
+          <mxGeometry x="75" y="40" width="70" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="lbl2" value="Control" style="text;html=1;align=center;verticalAlign=middle;resizable=0;points=[];autosize=1;fontColor=#82b366;fontSize=11;fontStyle=1;" vertex="1" parent="100">
+          <mxGeometry x="355" y="40" width="60" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="lbl3" value="Boundary" style="text;html=1;align=center;verticalAlign=middle;resizable=0;points=[];autosize=1;fontColor=#d6b656;fontSize=11;fontStyle=1;" vertex="1" parent="100">
+          <mxGeometry x="635" y="40" width="70" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="lbl4" value="Entity" style="text;html=1;align=center;verticalAlign=middle;resizable=0;points=[];autosize=1;fontColor=#d6b656;fontSize=11;fontStyle=1;" vertex="1" parent="100">
+          <mxGeometry x="340" y="400" width="50" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="lbl5" value="Infra" style="text;html=1;align=center;verticalAlign=middle;resizable=0;points=[];autosize=1;fontColor=#9673a6;fontSize=11;fontStyle=1;" vertex="1" parent="100">
+          <mxGeometry x="75" y="340" width="50" height="20" as="geometry"/>
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

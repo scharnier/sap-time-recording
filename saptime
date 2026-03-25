@@ -1,0 +1,920 @@
+#!/usr/bin/env -S java --source 25
+
+import module java.net.http;
+import java.io.PrintStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.WeekFields;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+
+// ============================================================================
+// saptime — SAP Business ByDesign Time Recording CLI
+// ============================================================================
+
+String name = java.lang.invoke.MethodHandles.lookup().lookupClass().getName();
+String version = "2026-03-25.1";
+
+// === ENTITY ================================================================
+
+record TimeEntry(
+    String id,
+    LocalDate date,
+    String projectId,
+    String taskId,
+    LocalTime startTime,
+    LocalTime endTime,
+    int breakMinutes,
+    java.math.BigDecimal duration,
+    String description,
+    String timeType,
+    String status
+) {}
+
+record TimeSheet(
+    String id,
+    String employeeId,
+    int isoWeek,
+    int year,
+    List<TimeEntry> entries,
+    String status
+) {}
+
+// === INFRA: zcl (Colour Logger) ============================================
+
+enum Log {
+    ERROR(Color.RED, System.err),
+    USER(Color.CYAN, System.out),
+    INFO(Color.GREEN, System.out),
+    SYSTEM(Color.BLUE, System.out),
+    WARNING(Color.YELLOW, System.out),
+    DEBUG(Color.VIOLET, System.out),
+    SUCCESS(Color.MAGENTA, System.out),
+    SOAP(Color.ORANGE, System.err);
+
+    private PrintStream out;
+
+    enum Color {
+        YELLOW("\033[38;2;181;137;0m"),
+        ORANGE("\033[38;2;203;75;22m"),
+        RED("\033[38;2;220;50;47m"),
+        MAGENTA("\033[38;2;211;54;130m"),
+        VIOLET("\033[38;2;108;113;196m"),
+        BLUE("\033[38;2;38;139;210m"),
+        CYAN("\033[38;2;42;161;152m"),
+        GREEN("\033[38;2;133;153;0m");
+
+        String code;
+        Color(String code) { this.code = code; }
+    }
+
+    private final String value;
+    private static final String RESET = "\u001B[0m";
+
+    Log(Color color, PrintStream out) {
+        this.value = color.code + "%s" + RESET;
+        this.out = out;
+    }
+
+    void out(String message) { this.out.println(this.value.formatted(message)); }
+
+    public static void debug(String message)   { DEBUG.out(message); }
+    public static void error(String message)   { ERROR.out(message); }
+    public static void error(String message, Exception e) {
+        ERROR.out(message + ": " + e.getMessage());
+        e.printStackTrace(System.err);
+    }
+    public static void user(String message)    { USER.out(message); }
+    public static void info(String message)    { INFO.out(message); }
+    public static void system(String message)  { SYSTEM.out(message); }
+    public static void warning(String message) { WARNING.out(message); }
+    public static void success(String message) { SUCCESS.out(message); }
+    public static void soap(String message)    { SOAP.out(message); }
+    public static void stop(String message) {
+        error(message);
+        System.exit(1);
+    }
+}
+
+// === INFRA: zcfg (Configuration) ============================================
+
+static final String CONFIG_DIR = ".config/sap-time";
+static final String CONFIG_FILE = "config.properties";
+
+static Properties CONFIG_CACHE;
+
+static void loadConfig(String overridePath) {
+    var properties = new Properties();
+    var configPath = overridePath != null
+        ? Path.of(overridePath)
+        : Path.of(System.getProperty("user.home"), CONFIG_DIR, CONFIG_FILE);
+    if (Files.exists(configPath)) {
+        try (var reader = Files.newBufferedReader(configPath)) {
+            properties.load(reader);
+        } catch (java.io.IOException e) {
+            Log.warning("Cannot load config from " + configPath + ": " + e.getMessage());
+        }
+    }
+    // env var overlay: sap.tenant -> SAP_TENANT
+    for (var key : properties.stringPropertyNames()) {
+        var envKey = key.toUpperCase().replace('.', '_');
+        var envVal = System.getenv(envKey);
+        if (envVal != null) {
+            properties.setProperty(key, envVal);
+        }
+    }
+    // also check well-known env vars even if not in file
+    overlayEnv(properties, "sap.password", "SAP_PASSWORD");
+    overlayEnv(properties, "sap.tenant", "SAP_TENANT");
+    overlayEnv(properties, "sap.user", "SAP_USER");
+    overlayEnv(properties, "sap.employee.id", "SAP_EMPLOYEE_ID");
+    // system properties override everything
+    properties.putAll(System.getProperties());
+    CONFIG_CACHE = properties;
+}
+
+static void overlayEnv(Properties props, String key, String envKey) {
+    var val = System.getenv(envKey);
+    if (val != null) props.setProperty(key, val);
+}
+
+static String cfg(String key) {
+    return CONFIG_CACHE != null ? CONFIG_CACHE.getProperty(key) : null;
+}
+
+static String cfg(String key, String defaultValue) {
+    return CONFIG_CACHE != null ? CONFIG_CACHE.getProperty(key, defaultValue) : defaultValue;
+}
+
+static int cfgInt(String key, int defaultValue) {
+    var val = cfg(key);
+    return val != null ? Integer.parseInt(val) : defaultValue;
+}
+
+static String resolveAlias(String prefix, String value) {
+    var aliasKey = prefix + ".alias." + value.toLowerCase();
+    var resolved = cfg(aliasKey);
+    return resolved != null ? resolved : value;
+}
+
+// === BOUNDARY: CLI (zargs) ==================================================
+
+enum Command {
+    LOG("log", "Log time for a date"),
+    SUBMIT("submit", "Submit weekly timesheet"),
+    QUERY("query", "Query existing time entries"),
+    HELP("help", "Show usage information");
+
+    final String label;
+    final String description;
+
+    Command(String label, String description) {
+        this.label = label;
+        this.description = description;
+    }
+
+    static Command from(String value) {
+        return Stream.of(values())
+            .filter(c -> c.label.equals(value))
+            .findFirst()
+            .orElse(null);
+    }
+
+    static String usage() {
+        return Stream.of(values())
+            .map(c -> "  %-12s %s".formatted(c.label, c.description))
+            .collect(Collectors.joining("\n"));
+    }
+}
+
+enum Arg {
+    HELP("-help", "Show this help"),
+    VERSION("-version", "Show version"),
+    VERBOSE("-verbose", "Enable verbose output"),
+    CONFIG("-config", "Config file path"),
+    DATE("-date", "Date (YYYY-MM-DD, default: today)"),
+    PROJECT("-project", "Project ID or alias"),
+    TASK("-task", "Task type ID or alias"),
+    HOURS("-hours", "Hours worked (decimal)"),
+    FROM("-from", "Start time HH:MM or start date YYYY-MM-DD"),
+    TO("-to", "End time HH:MM or end date YYYY-MM-DD"),
+    BREAK("-break", "Break duration in minutes"),
+    DESC("-desc", "Work description"),
+    WEEK("-week", "ISO week number (default: current)"),
+    YEAR("-year", "Year (default: current)"),
+    DRY_RUN("-dry-run", "Preview without sending to SAP");
+
+    final String option;
+    final String description;
+
+    Arg(String option, String description) {
+        this.option = option;
+        this.description = description;
+    }
+
+    boolean matches(String value) {
+        return this.option.equals(value) || value.startsWith(this.option + ":");
+    }
+
+    static Arg from(String value) {
+        return Stream.of(values())
+            .filter(a -> a.matches(value))
+            .findFirst()
+            .orElse(null);
+    }
+
+    static String usage() {
+        return Stream.of(values())
+            .map(a -> "  %-14s %s".formatted(a.option, a.description))
+            .collect(Collectors.joining("\n"));
+    }
+}
+
+record ParsedArgs(
+    Command command,
+    boolean verbose,
+    boolean dryRun,
+    String configPath,
+    LocalDate date,
+    String project,
+    String task,
+    String hours,
+    String fromVal,
+    String toVal,
+    String breakMinutes,
+    String description,
+    String week,
+    String year
+) {}
+
+ParsedArgs parseArgs(String[] args) {
+    if (args.length == 0) {
+        printUsage();
+        return null;
+    }
+
+    var commandStr = args[0];
+    if (commandStr.equals("-help") || commandStr.equals("-version")) {
+        if (commandStr.equals("-version")) {
+            IO.println(name + " " + version);
+            return null;
+        }
+        printUsage();
+        return null;
+    }
+
+    var command = Command.from(commandStr);
+    if (command == null) {
+        Log.stop("Unknown command: " + commandStr + "\n\nCommands:\n" + Command.usage());
+    }
+    if (command == Command.HELP) {
+        printUsage();
+        return null;
+    }
+
+    boolean verbose = false, dryRun = false;
+    String configPath = null, project = null, task = null, hours = null;
+    String fromVal = null, toVal = null, breakMin = null, desc = null;
+    String week = null, year = null;
+    LocalDate date = LocalDate.now();
+
+    for (int i = 1; i < args.length; i++) {
+        var arg = args[i];
+        switch (Arg.from(arg)) {
+            case HELP    -> { printCommandUsage(command); return null; }
+            case VERSION -> { IO.println(name + " " + version); return null; }
+            case VERBOSE -> verbose = true;
+            case DRY_RUN -> dryRun = true;
+            case CONFIG  -> configPath = extractValue(arg, args, i++);
+            case DATE    -> date = LocalDate.parse(extractValue(arg, args, i++));
+            case PROJECT -> project = extractValue(arg, args, i++);
+            case TASK    -> task = extractValue(arg, args, i++);
+            case HOURS   -> hours = extractValue(arg, args, i++);
+            case FROM    -> fromVal = extractValue(arg, args, i++);
+            case TO      -> toVal = extractValue(arg, args, i++);
+            case BREAK   -> breakMin = extractValue(arg, args, i++);
+            case DESC    -> desc = extractValue(arg, args, i++);
+            case WEEK    -> week = extractValue(arg, args, i++);
+            case YEAR    -> year = extractValue(arg, args, i++);
+            case null    -> Log.stop("Unknown option: " + arg);
+        }
+    }
+
+    return new ParsedArgs(command, verbose, dryRun, configPath, date,
+        project, task, hours, fromVal, toVal, breakMin, desc, week, year);
+}
+
+String extractValue(String arg, String[] args, int index) {
+    if (arg.contains(":")) return arg.substring(arg.indexOf(':') + 1);
+    if (index + 1 >= args.length) Log.stop("Missing value for " + arg);
+    return args[index + 1];
+}
+
+void printUsage() {
+    Log.user("""
+        %s %s -- SAP Business ByDesign Time Recording
+
+        Usage: %s <command> [options]
+
+        Commands:
+        %s
+
+        Options:
+        %s
+
+        Examples:
+          %s log -project P-1001 -task DEV -from 08:30 -to 17:00 -desc "Feature X"
+          %s log -project P-1001 -task DEV -hours 8 -desc "Feature X"
+          %s query -from 2026-03-16 -to 2026-03-20
+          %s submit -week 12 -dry-run
+        """.formatted(name, version, name, Command.usage(), Arg.usage(),
+                      name, name, name, name));
+}
+
+void printCommandUsage(Command cmd) {
+    switch (cmd) {
+        case LOG -> Log.user("""
+            Usage: %s log [options]
+
+            Options:
+              -date      Date (YYYY-MM-DD, default: today)
+              -project   Project ID or alias (optional, uses config default)
+              -task      Task type ID or alias (optional, uses config default)
+              -from      Start time HH:MM (preferred for ArbZG)
+              -to        End time HH:MM (required with -from)
+              -break     Break in minutes (default: %s)
+              -hours     Duration in hours (alternative to -from/-to)
+              -desc      Work description (required)
+              -dry-run   Show SOAP request without sending
+              -verbose   Show detailed output
+            """.formatted(name, cfg("default.break.minutes", "0")));
+        case QUERY -> Log.user("""
+            Usage: %s query [options]
+
+            Options:
+              -from      Start date YYYY-MM-DD (default: Monday of current week)
+              -to        End date YYYY-MM-DD (default: Friday of current week)
+              -verbose   Show detailed output
+            """.formatted(name));
+        case SUBMIT -> Log.user("""
+            Usage: %s submit [options]
+
+            Options:
+              -week      ISO week number (default: current)
+              -year      Year (default: current)
+              -dry-run   Preview without submitting
+              -verbose   Show detailed output
+            """.formatted(name));
+        case HELP -> printUsage();
+    }
+}
+
+// === BOUNDARY: SOAP =========================================================
+// Based on actual ByD WSDLs: ManageEmployeeTimeIn + QueryEmployeeTimeIn
+
+static final String NS_SOAP = "http://schemas.xmlsoap.org/soap/envelope/";
+static final String NS_GLOB = "http://sap.com/xi/SAPGlobal20/Global";
+static final String NS_TLM = "http://sap.com/xi/AP/TimeAndLabourManagement/Global";
+static final String NS_GDT = "http://sap.com/xi/AP/Common/GDT";
+
+static final String ACTION_MAINTAIN = "http://sap.com/xi/AP/TimeAndLabourManagement/Global/ManageEmployeeTimeIn/MaintainActualEmployeeTimeBundleRequest";
+static final String ACTION_QUERY = "http://sap.com/xi/AP/TimeAndLabourManagement/Global/QueryEmployeeTimeIn/FindActualEmployeeTimeByElementsRequest";
+
+String manageEndpoint() {
+    var tenant = cfg("sap.tenant");
+    var baseUrl = cfg("api.manage.url");
+    if (baseUrl != null) return baseUrl;
+    if (tenant == null) Log.stop("sap.tenant not configured");
+    return "https://%s.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/manageemployeetimein?sap-vhost=%s.businessbydesign.cloud.sap"
+        .formatted(tenant, tenant);
+}
+
+String queryEndpoint() {
+    var tenant = cfg("sap.tenant");
+    var baseUrl = cfg("api.query.url");
+    if (baseUrl != null) return baseUrl;
+    if (tenant == null) Log.stop("sap.tenant not configured");
+    return "https://%s.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/queryemployeetimein?sap-vhost=%s.businessbydesign.cloud.sap"
+        .formatted(tenant, tenant);
+}
+
+String basicAuth() {
+    var user = cfg("sap.user");
+    var pass = cfg("sap.password");
+    if (user == null || pass == null) Log.stop("sap.user and sap.password (SAP_PASSWORD env) must be configured");
+    return "Basic " + Base64.getEncoder().encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8));
+}
+
+String soapCall(String endpoint, String action, String body, boolean verbose) {
+    var envelope = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <soapenv:Envelope xmlns:soapenv="%s" xmlns:glob="%s" xmlns:tlm="%s" xmlns:gdt="%s">
+          <soapenv:Header/>
+          <soapenv:Body>
+            %s
+          </soapenv:Body>
+        </soapenv:Envelope>""".formatted(NS_SOAP, NS_GLOB, NS_TLM, NS_GDT, body);
+
+    if (verbose) {
+        Log.soap("--- SOAP Request ---");
+        Log.soap("Endpoint: " + endpoint);
+        Log.soap("SOAPAction: " + action);
+        Log.debug(envelope);
+    }
+
+    var client = HttpClient.newHttpClient();
+    var request = HttpRequest.newBuilder()
+        .uri(URI.create(endpoint))
+        .header("Content-Type", "text/xml;charset=UTF-8")
+        .header("SOAPAction", action)
+        .header("Authorization", basicAuth())
+        .POST(HttpRequest.BodyPublishers.ofString(envelope))
+        .timeout(Duration.ofSeconds(cfgInt("api.timeout", 30)))
+        .build();
+
+    try {
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        if (verbose) {
+            Log.soap("--- SOAP Response (%d) ---".formatted(response.statusCode()));
+            Log.debug(response.body());
+        }
+        if (response.statusCode() >= 400) {
+            var body2 = response.body();
+            if (body2 == null || body2.isBlank()) {
+                Log.stop("SOAP call failed (HTTP %d) with empty response".formatted(response.statusCode()));
+            }
+            Log.stop("SOAP call failed (HTTP %d): %s".formatted(response.statusCode(), extractFault(body2)));
+        }
+        return response.body();
+    } catch (java.io.IOException | InterruptedException e) {
+        Log.stop("SOAP call failed: " + e.getMessage());
+        return null;
+    }
+}
+
+Document parseXml(String xml) {
+    try {
+        var factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        var builder = factory.newDocumentBuilder();
+        return builder.parse(new InputSource(new StringReader(xml)));
+    } catch (Exception e) {
+        Log.stop("Failed to parse XML response: " + e.getMessage());
+        return null;
+    }
+}
+
+String extractText(Document doc, String localName) {
+    var nodes = doc.getElementsByTagNameNS("*", localName);
+    return nodes.getLength() > 0 ? nodes.item(0).getTextContent() : null;
+}
+
+List<String> extractAll(Document doc, String localName) {
+    var nodes = doc.getElementsByTagNameNS("*", localName);
+    var results = new ArrayList<String>();
+    for (int i = 0; i < nodes.getLength(); i++) {
+        results.add(nodes.item(i).getTextContent());
+    }
+    return results;
+}
+
+String extractFault(String xml) {
+    try {
+        var doc = parseXml(xml);
+        // Try SAP StandardFaultMessage first
+        var faultText = extractText(doc, "faultText");
+        if (faultText != null) return faultText;
+        // Try standard SOAP fault
+        var fault = extractText(doc, "faultstring");
+        if (fault != null) return fault;
+        // Try Log/Item/Note
+        var note = extractText(doc, "Note");
+        if (note != null) return note;
+        return xml.substring(0, Math.min(xml.length(), 500));
+    } catch (Exception e) {
+        return xml.substring(0, Math.min(xml.length(), 500));
+    }
+}
+
+// --- ISO 8601 Duration conversion ---
+
+String toIsoDuration(java.math.BigDecimal hours) {
+    var totalMinutes = hours.multiply(java.math.BigDecimal.valueOf(60)).intValue();
+    int h = totalMinutes / 60;
+    int m = totalMinutes % 60;
+    if (m == 0) return "PT%dH".formatted(h);
+    return "PT%dH%dM".formatted(h, m);
+}
+
+java.math.BigDecimal fromIsoDuration(String iso) {
+    if (iso == null || !iso.startsWith("PT")) return java.math.BigDecimal.ZERO;
+    var s = iso.substring(2);
+    int hours = 0, minutes = 0;
+    var hIdx = s.indexOf('H');
+    if (hIdx >= 0) {
+        hours = Integer.parseInt(s.substring(0, hIdx));
+        s = s.substring(hIdx + 1);
+    }
+    var mIdx = s.indexOf('M');
+    if (mIdx >= 0) {
+        minutes = Integer.parseInt(s.substring(0, mIdx));
+    }
+    return java.math.BigDecimal.valueOf(hours * 60 + minutes)
+        .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+}
+
+// --- SOAP: MaintainActualEmployeeTimeBundle (create time entry) ---
+
+String buildMaintainBody(TimeEntry entry, String employeeId) {
+    var sb = new StringBuilder();
+    sb.append("<glob:ActualEmployeeTimeBundleMaintainRequest_sync xmlns:glob=\"%s\">\n".formatted(NS_GLOB));
+    sb.append("  <BasicMessageHeader/>\n");
+    sb.append("  <ActualEmployeeTime actionCode=\"01\">\n");
+    sb.append("    <EmployeeID>%s</EmployeeID>\n".formatted(employeeId));
+    sb.append("    <ItemTypeCode>%s</ItemTypeCode>\n".formatted(entry.timeType()));
+    sb.append("    <DatePeriod>\n");
+    sb.append("      <StartDate>%s</StartDate>\n".formatted(entry.date()));
+    sb.append("      <EndDate>%s</EndDate>\n".formatted(entry.date()));
+    sb.append("    </DatePeriod>\n");
+    if (entry.startTime() != null && entry.endTime() != null) {
+        sb.append("    <TimePeriod>\n");
+        sb.append("      <StartTime>%s:00</StartTime>\n".formatted(entry.startTime()));
+        sb.append("      <EndTime>%s:00</EndTime>\n".formatted(entry.endTime()));
+        sb.append("    </TimePeriod>\n");
+    }
+    sb.append("    <Duration>%s</Duration>\n".formatted(toIsoDuration(entry.duration())));
+    if (entry.projectId() != null) {
+        sb.append("    <ProjectElementID>%s</ProjectElementID>\n".formatted(entry.projectId()));
+    }
+    if (entry.taskId() != null) {
+        sb.append("    <ServiceProductInternalID>%s</ServiceProductInternalID>\n".formatted(entry.taskId()));
+    }
+    if (entry.description() != null) {
+        sb.append("    <WorkDescriptionText>%s</WorkDescriptionText>\n".formatted(escapeXml(entry.description())));
+    }
+    sb.append("  </ActualEmployeeTime>\n");
+    sb.append("</glob:ActualEmployeeTimeBundleMaintainRequest_sync>");
+    return sb.toString();
+}
+
+// --- SOAP: FindActualEmployeeTimeByElements (query) ---
+
+String buildQueryBody(LocalDate from, LocalDate to, String employeeId) {
+    return """
+        <glob:ActualEmployeeTimeByElementsQuery_sync xmlns:glob="%s">
+          <ActualEmployeeTimeSelectionByElements>
+            <SelectionByEmployeeID>
+              <InclusionExclusionCode>I</InclusionExclusionCode>
+              <IntervalBoundaryTypeCode>1</IntervalBoundaryTypeCode>
+              <LowerBoundaryEmployeeID>%s</LowerBoundaryEmployeeID>
+            </SelectionByEmployeeID>
+            <SelectionByDate>
+              <InclusionExclusionCode>I</InclusionExclusionCode>
+              <IntervalBoundaryTypeCode>3</IntervalBoundaryTypeCode>
+              <LowerBoundaryDate>%s</LowerBoundaryDate>
+              <UpperBoundaryDate>%s</UpperBoundaryDate>
+            </SelectionByDate>
+          </ActualEmployeeTimeSelectionByElements>
+          <ProcessingConditions>
+            <QueryHitsUnlimitedIndicator>true</QueryHitsUnlimitedIndicator>
+          </ProcessingConditions>
+        </glob:ActualEmployeeTimeByElementsQuery_sync>""".formatted(NS_GLOB, employeeId, from, to);
+}
+
+String escapeXml(String text) {
+    return text.replace("&", "&amp;")
+               .replace("<", "&lt;")
+               .replace(">", "&gt;")
+               .replace("\"", "&quot;")
+               .replace("'", "&apos;");
+}
+
+// === CONTROL ================================================================
+
+// --- Duration calculation ---
+
+java.math.BigDecimal calculateDuration(String fromTime, String toTime, int breakMinutes) {
+    var start = LocalTime.parse(fromTime, DateTimeFormatter.ofPattern("H:mm"));
+    var end = LocalTime.parse(toTime, DateTimeFormatter.ofPattern("H:mm"));
+    var totalMinutes = Duration.between(start, end).toMinutes() - breakMinutes;
+    if (totalMinutes <= 0) Log.stop("End time must be after start time (minus break)");
+    return java.math.BigDecimal.valueOf(totalMinutes)
+        .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+}
+
+// --- Log command ---
+
+void executeLog(ParsedArgs parsed) {
+    var project = parsed.project() != null ? parsed.project() : cfg("default.project");
+    var task = parsed.task() != null ? parsed.task() : cfg("default.task");
+    var desc = parsed.description();
+    var timeType = cfg("default.time.type", "DE0010");
+    var defaultBreak = cfgInt("default.break.minutes", 0);
+
+    if (desc == null) Log.stop("Description required: use -desc");
+
+    if (project != null) project = resolveAlias("project", project);
+    if (task != null) task = resolveAlias("task", task);
+
+    LocalTime startTime = null, endTime = null;
+    int breakMin = parsed.breakMinutes() != null ? Integer.parseInt(parsed.breakMinutes()) : defaultBreak;
+    java.math.BigDecimal duration;
+
+    if (parsed.fromVal() != null && parsed.toVal() != null) {
+        startTime = LocalTime.parse(parsed.fromVal(), DateTimeFormatter.ofPattern("H:mm"));
+        endTime = LocalTime.parse(parsed.toVal(), DateTimeFormatter.ofPattern("H:mm"));
+        duration = calculateDuration(parsed.fromVal(), parsed.toVal(), breakMin);
+    } else if (parsed.hours() != null) {
+        duration = new java.math.BigDecimal(parsed.hours());
+    } else {
+        var defaultHours = cfg("default.hours", "8");
+        duration = new java.math.BigDecimal(defaultHours);
+        Log.warning("No hours or time range specified, using default: " + defaultHours + "h");
+    }
+
+    var entry = new TimeEntry(null, parsed.date(), project, task,
+        startTime, endTime, breakMin, duration, desc, timeType, "DRAFT");
+
+    var employeeId = cfg("sap.employee.id");
+    if (employeeId == null) Log.stop("sap.employee.id not configured");
+
+    var body = buildMaintainBody(entry, employeeId);
+
+    var details = new ArrayList<String>();
+    details.add("%sh on %s".formatted(duration, parsed.date()));
+    if (project != null) details.add("project: " + project);
+    if (task != null) details.add("task: " + task);
+    Log.info("Logging " + String.join(", ", details));
+    if (startTime != null) {
+        Log.info("  Time: %s - %s (break: %d min)".formatted(startTime, endTime, breakMin));
+    }
+
+    if (parsed.dryRun()) {
+        Log.warning("[DRY RUN] SOAP request would be:");
+        Log.debug("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <soapenv:Envelope xmlns:soapenv="%s" xmlns:glob="%s" xmlns:tlm="%s" xmlns:gdt="%s">
+              <soapenv:Header/>
+              <soapenv:Body>
+                %s
+              </soapenv:Body>
+            </soapenv:Envelope>""".formatted(NS_SOAP, NS_GLOB, NS_TLM, NS_GDT, body));
+        return;
+    }
+
+    var response = soapCall(manageEndpoint(), ACTION_MAINTAIN, body, parsed.verbose());
+    var doc = parseXml(response);
+    // Check for Log with errors
+    var resultCode = extractText(doc, "BusinessDocumentProcessingResultCode");
+    var uuid = extractText(doc, "UUID");
+    if (uuid != null && !"03".equals(resultCode)) {
+        Log.success("Time entry created: " + uuid);
+    } else {
+        var note = extractText(doc, "Note");
+        if (note != null) {
+            Log.error("Failed: " + note);
+        } else {
+            var faultText = extractText(doc, "faultText");
+            if (faultText != null) {
+                Log.error("Failed: " + faultText);
+            } else {
+                Log.success("Time entry created successfully");
+            }
+        }
+    }
+}
+
+// --- Query command ---
+
+void executeQuery(ParsedArgs parsed) {
+    var employeeId = cfg("sap.employee.id");
+    if (employeeId == null) Log.stop("sap.employee.id not configured");
+
+    var today = LocalDate.now();
+    var weekFields = WeekFields.of(Locale.GERMANY);
+
+    LocalDate from, to;
+    if (parsed.fromVal() != null) {
+        from = LocalDate.parse(parsed.fromVal());
+    } else {
+        from = today.with(DayOfWeek.MONDAY);
+    }
+    if (parsed.toVal() != null) {
+        to = LocalDate.parse(parsed.toVal());
+    } else {
+        to = today.with(DayOfWeek.FRIDAY);
+    }
+
+    Log.info("Querying time entries: %s to %s".formatted(from, to));
+
+    if (parsed.dryRun()) {
+        Log.warning("[DRY RUN] Would query entries for %s from %s to %s".formatted(employeeId, from, to));
+        return;
+    }
+
+    var body = buildQueryBody(from, to, employeeId);
+    var response = soapCall(queryEndpoint(), ACTION_QUERY, body, parsed.verbose());
+    var entries = parseQueryResponse(response);
+
+    if (entries.isEmpty()) {
+        Log.warning("No time entries found for %s to %s".formatted(from, to));
+        return;
+    }
+
+    printEntryTable(entries);
+    printSummary(entries);
+}
+
+List<TimeEntry> parseQueryResponse(String xml) {
+    var entries = new ArrayList<TimeEntry>();
+    try {
+        var doc = parseXml(xml);
+        var items = doc.getElementsByTagNameNS("*", "ActualEmployeeTime");
+        for (int i = 0; i < items.getLength(); i++) {
+            var item = items.item(i);
+            var children = item.getChildNodes();
+            String uuid = null, projectId = null, taskId = null;
+            String durationStr = null, desc = null, typeCode = null, status = null;
+            String startDateStr = null, endDateStr = null;
+            String startTimeStr = null, endTimeStr = null;
+            for (int j = 0; j < children.getLength(); j++) {
+                var child = children.item(j);
+                var localName = child.getLocalName();
+                if (localName == null) continue;
+                switch (localName) {
+                    case "UUID" -> uuid = child.getTextContent();
+                    case "DatePeriod" -> {
+                        var dc = child.getChildNodes();
+                        for (int k = 0; k < dc.getLength(); k++) {
+                            var dChild = dc.item(k);
+                            if ("StartDate".equals(dChild.getLocalName())) startDateStr = dChild.getTextContent();
+                            if ("EndDate".equals(dChild.getLocalName())) endDateStr = dChild.getTextContent();
+                        }
+                    }
+                    case "TimePeriod" -> {
+                        var tc = child.getChildNodes();
+                        for (int k = 0; k < tc.getLength(); k++) {
+                            var tChild = tc.item(k);
+                            if ("StartTime".equals(tChild.getLocalName())) startTimeStr = tChild.getTextContent();
+                            if ("EndTime".equals(tChild.getLocalName())) endTimeStr = tChild.getTextContent();
+                        }
+                    }
+                    case "Duration" -> durationStr = child.getTextContent();
+                    case "WorkDescriptionText" -> desc = child.getTextContent();
+                    case "ItemTypeCode" -> typeCode = child.getTextContent();
+                    case "ProjectElementID" -> projectId = child.getTextContent();
+                    case "ServiceProductInternalID" -> taskId = child.getTextContent();
+                    case "ApprovalStatusCode" -> status = child.getTextContent();
+                    default -> {}
+                }
+            }
+            var date = startDateStr != null ? LocalDate.parse(startDateStr) : null;
+            var startTime = parseOptionalTime(startTimeStr);
+            var endTime = parseOptionalTime(endTimeStr);
+            java.math.BigDecimal duration;
+            if (durationStr != null && !durationStr.isBlank()) {
+                duration = fromIsoDuration(durationStr);
+            } else if (startTime != null && endTime != null) {
+                var mins = Duration.between(startTime, endTime).toMinutes();
+                duration = java.math.BigDecimal.valueOf(Math.max(0, mins))
+                    .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+            } else {
+                duration = java.math.BigDecimal.ZERO;
+            }
+            entries.add(new TimeEntry(uuid, date, projectId, taskId,
+                startTime, endTime, 0, duration, desc, typeCode, status));
+        }
+    } catch (Exception e) {
+        Log.warning("Failed to parse query response: " + e.getMessage());
+    }
+    return entries;
+}
+
+LocalTime parseOptionalTime(String timeStr) {
+    if (timeStr == null || timeStr.isBlank()) return null;
+    try {
+        return LocalTime.parse(timeStr.length() > 5 ? timeStr.substring(0, 5) : timeStr,
+            DateTimeFormatter.ofPattern("H:mm"));
+    } catch (DateTimeParseException e) {
+        return null;
+    }
+}
+
+void printEntryTable(List<TimeEntry> entries) {
+    Log.user("%-12s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
+        "Date", "From", "To", "Project", "Task", "Hours", "Description"));
+    Log.user("-".repeat(80));
+    for (var e : entries) {
+        var fromStr = e.startTime() != null ? e.startTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
+        var toStr = e.endTime() != null ? e.endTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
+        IO.println("%-12s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
+            e.date(), fromStr, toStr,
+            e.projectId() != null ? e.projectId() : "-",
+            e.taskId() != null ? e.taskId() : "-",
+            e.duration(),
+            e.description() != null ? e.description() : ""));
+    }
+}
+
+void printSummary(List<TimeEntry> entries) {
+    var total = entries.stream()
+        .map(TimeEntry::duration)
+        .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+    IO.println("");
+    Log.success("Total: %s hours (%d entries)".formatted(total, entries.size()));
+
+    var byProject = entries.stream()
+        .filter(e -> e.projectId() != null)
+        .collect(Collectors.groupingBy(TimeEntry::projectId,
+            Collectors.reducing(java.math.BigDecimal.ZERO, TimeEntry::duration, java.math.BigDecimal::add)));
+    if (!byProject.isEmpty()) {
+        Log.info("By project:");
+        byProject.forEach((p, h) -> Log.info("  %-12s  %s hours".formatted(p, h)));
+    }
+}
+
+// --- Submit command ---
+
+void executeSubmit(ParsedArgs parsed) {
+    var employeeId = cfg("sap.employee.id");
+    if (employeeId == null) Log.stop("sap.employee.id not configured");
+
+    var today = LocalDate.now();
+    var weekFields = WeekFields.of(Locale.GERMANY);
+    int isoWeek = parsed.week() != null ? Integer.parseInt(parsed.week()) : today.get(weekFields.weekOfWeekBasedYear());
+    int year = parsed.year() != null ? Integer.parseInt(parsed.year()) : today.getYear();
+
+    var monday = LocalDate.of(year, 1, 4)
+        .with(weekFields.weekOfWeekBasedYear(), isoWeek)
+        .with(DayOfWeek.MONDAY);
+    var friday = monday.plusDays(4);
+
+    Log.info("Submitting timesheet for week %d/%d (%s to %s)".formatted(isoWeek, year, monday, friday));
+
+    if (parsed.dryRun()) {
+        Log.warning("[DRY RUN] Would query and submit entries for week %d/%d".formatted(isoWeek, year));
+        var body = buildQueryBody(monday, friday, employeeId);
+        Log.debug("Query body:\n" + body);
+        return;
+    }
+
+    // Query entries for the week
+    var queryBody = buildQueryBody(monday, friday, employeeId);
+    var queryResponse = soapCall(queryEndpoint(), ACTION_QUERY, queryBody, parsed.verbose());
+    var entries = parseQueryResponse(queryResponse);
+
+    if (entries.isEmpty()) {
+        Log.warning("No entries found for week %d/%d".formatted(isoWeek, year));
+        return;
+    }
+
+    Log.info("Found %d entries:".formatted(entries.size()));
+    printEntryTable(entries);
+    printSummary(entries);
+
+    // Note: The ManageEmployeeTimeIn WSDL does not expose a Release/Submit operation.
+    // Approval workflow is handled within the ByD UI or via a separate approval service.
+    Log.warning("Submission/approval must be done in the ByD UI. This command shows a weekly summary.");
+}
+
+// === MAIN ===================================================================
+
+void main(String... args) {
+    var parsed = parseArgs(args);
+    if (parsed == null) return;
+
+    loadConfig(parsed.configPath());
+
+    if (parsed.verbose()) {
+        Log.debug("Config loaded. Tenant: %s, User: %s, Employee: %s".formatted(
+            cfg("sap.tenant", "(not set)"),
+            cfg("sap.user", "(not set)"),
+            cfg("sap.employee.id", "(not set)")));
+    }
+
+    switch (parsed.command()) {
+        case LOG    -> executeLog(parsed);
+        case QUERY  -> executeQuery(parsed);
+        case SUBMIT -> executeSubmit(parsed);
+        case HELP   -> printUsage();
+    }
+}

@@ -1,0 +1,30 @@
+# saptime -- SAP Business ByDesign Time Recording
+# Copy to: ~/.config/sap-time/config.properties
+
+# --- Connection ---
+sap.tenant=mycompany
+sap.user=COM_USER
+# sap.password -- use SAP_PASSWORD env var instead
+sap.employee.id=E10042
+
+# --- API (optional overrides) ---
+# api.manage.url=https://mycompany.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/manageemployeetimein
+# api.query.url=https://mycompany.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/queryemployeetimein
+# api.timeout=30
+
+# --- Defaults ---
+default.project=P-1001
+default.task=DEV
+default.hours=8
+default.time.type=DE0010
+default.break.minutes=0
+
+# --- Project aliases (project.alias.<name>=<ByD Project ID>) ---
+project.alias.frontend=PRJ-20045
+project.alias.backend=PRJ-20046
+project.alias.infra=PRJ-20047
+
+# --- Task aliases (task.alias.<name>=<ByD Task Type ID>) ---
+task.alias.dev=ZDEV
+task.alias.meet=ZMEET
+task.alias.admin=ZADM
