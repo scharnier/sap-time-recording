@@ -15,16 +15,13 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.WeekFields;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Document;
-import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
 // ============================================================================
@@ -44,18 +41,9 @@ record TimeEntry(
     LocalTime startTime,
     LocalTime endTime,
     int breakMinutes,
-    java.math.BigDecimal duration,
+    double duration,
     String description,
     String timeType,
-    String status
-) {}
-
-record TimeSheet(
-    String id,
-    String employeeId,
-    int isoWeek,
-    int year,
-    List<TimeEntry> entries,
     String status
 ) {}
 
@@ -134,27 +122,17 @@ static void loadConfig(String overridePath) {
             Log.warning("Cannot load config from " + configPath + ": " + e.getMessage());
         }
     }
+    // ensure well-known keys exist so env overlay loop covers them
+    for (var key : List.of("sap.password", "sap.tenant", "sap.user", "sap.employee.id"))
+        properties.putIfAbsent(key, "");
     // env var overlay: sap.tenant -> SAP_TENANT
     for (var key : properties.stringPropertyNames()) {
-        var envKey = key.toUpperCase().replace('.', '_');
-        var envVal = System.getenv(envKey);
-        if (envVal != null) {
-            properties.setProperty(key, envVal);
-        }
+        var envVal = System.getenv(key.toUpperCase().replace('.', '_'));
+        if (envVal != null) properties.setProperty(key, envVal);
     }
-    // also check well-known env vars even if not in file
-    overlayEnv(properties, "sap.password", "SAP_PASSWORD");
-    overlayEnv(properties, "sap.tenant", "SAP_TENANT");
-    overlayEnv(properties, "sap.user", "SAP_USER");
-    overlayEnv(properties, "sap.employee.id", "SAP_EMPLOYEE_ID");
     // system properties override everything
     properties.putAll(System.getProperties());
     CONFIG_CACHE = properties;
-}
-
-static void overlayEnv(Properties props, String key, String envKey) {
-    var val = System.getenv(envKey);
-    if (val != null) props.setProperty(key, val);
 }
 
 static String cfg(String key) {
@@ -393,28 +371,17 @@ void printCommandUsage(Command cmd) {
 
 static final String NS_SOAP = "http://schemas.xmlsoap.org/soap/envelope/";
 static final String NS_GLOB = "http://sap.com/xi/SAPGlobal20/Global";
-static final String NS_TLM = "http://sap.com/xi/AP/TimeAndLabourManagement/Global";
-static final String NS_GDT = "http://sap.com/xi/AP/Common/GDT";
 
 static final String ACTION_MAINTAIN = "http://sap.com/xi/AP/TimeAndLabourManagement/Global/ManageEmployeeTimeIn/MaintainActualEmployeeTimeBundleRequest";
 static final String ACTION_QUERY = "http://sap.com/xi/AP/TimeAndLabourManagement/Global/QueryEmployeeTimeIn/FindActualEmployeeTimeByElementsRequest";
 
-String manageEndpoint() {
+String endpoint(String configKey, String service) {
+    var override = cfg(configKey);
+    if (override != null) return override;
     var tenant = cfg("sap.tenant");
-    var baseUrl = cfg("api.manage.url");
-    if (baseUrl != null) return baseUrl;
     if (tenant == null) Log.stop("sap.tenant not configured");
-    return "https://%s.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/manageemployeetimein?sap-vhost=%s.businessbydesign.cloud.sap"
-        .formatted(tenant, tenant);
-}
-
-String queryEndpoint() {
-    var tenant = cfg("sap.tenant");
-    var baseUrl = cfg("api.query.url");
-    if (baseUrl != null) return baseUrl;
-    if (tenant == null) Log.stop("sap.tenant not configured");
-    return "https://%s.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/queryemployeetimein?sap-vhost=%s.businessbydesign.cloud.sap"
-        .formatted(tenant, tenant);
+    return "https://%s.businessbydesign.cloud.sap/sap/bc/srt/scs/sap/%s?sap-vhost=%s.businessbydesign.cloud.sap"
+        .formatted(tenant, service, tenant);
 }
 
 String basicAuth() {
@@ -427,12 +394,12 @@ String basicAuth() {
 String soapCall(String endpoint, String action, String body, boolean verbose) {
     var envelope = """
         <?xml version="1.0" encoding="UTF-8"?>
-        <soapenv:Envelope xmlns:soapenv="%s" xmlns:glob="%s" xmlns:tlm="%s" xmlns:gdt="%s">
+        <soapenv:Envelope xmlns:soapenv="%s">
           <soapenv:Header/>
           <soapenv:Body>
             %s
           </soapenv:Body>
-        </soapenv:Envelope>""".formatted(NS_SOAP, NS_GLOB, NS_TLM, NS_GDT, body);
+        </soapenv:Envelope>""".formatted(NS_SOAP, body);
 
     if (verbose) {
         Log.soap("--- SOAP Request ---");
@@ -488,15 +455,6 @@ String extractText(Document doc, String localName) {
     return nodes.getLength() > 0 ? nodes.item(0).getTextContent() : null;
 }
 
-List<String> extractAll(Document doc, String localName) {
-    var nodes = doc.getElementsByTagNameNS("*", localName);
-    var results = new ArrayList<String>();
-    for (int i = 0; i < nodes.getLength(); i++) {
-        results.add(nodes.item(i).getTextContent());
-    }
-    return results;
-}
-
 String extractFault(String xml) {
     try {
         var doc = parseXml(xml);
@@ -517,16 +475,16 @@ String extractFault(String xml) {
 
 // --- ISO 8601 Duration conversion ---
 
-String toIsoDuration(java.math.BigDecimal hours) {
-    var totalMinutes = hours.multiply(java.math.BigDecimal.valueOf(60)).intValue();
+String toIsoDuration(double hours) {
+    int totalMinutes = (int) Math.round(hours * 60);
     int h = totalMinutes / 60;
     int m = totalMinutes % 60;
     if (m == 0) return "PT%dH".formatted(h);
     return "PT%dH%dM".formatted(h, m);
 }
 
-java.math.BigDecimal fromIsoDuration(String iso) {
-    if (iso == null || !iso.startsWith("PT")) return java.math.BigDecimal.ZERO;
+double fromIsoDuration(String iso) {
+    if (iso == null || !iso.startsWith("PT")) return 0;
     var s = iso.substring(2);
     int hours = 0, minutes = 0;
     var hIdx = s.indexOf('H');
@@ -538,42 +496,42 @@ java.math.BigDecimal fromIsoDuration(String iso) {
     if (mIdx >= 0) {
         minutes = Integer.parseInt(s.substring(0, mIdx));
     }
-    return java.math.BigDecimal.valueOf(hours * 60 + minutes)
-        .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+    return (hours * 60 + minutes) / 60.0;
 }
 
 // --- SOAP: MaintainActualEmployeeTimeBundle (create time entry) ---
 
 String buildMaintainBody(TimeEntry entry, String employeeId) {
-    var sb = new StringBuilder();
-    sb.append("<glob:ActualEmployeeTimeBundleMaintainRequest_sync xmlns:glob=\"%s\">\n".formatted(NS_GLOB));
-    sb.append("  <BasicMessageHeader/>\n");
-    sb.append("  <ActualEmployeeTime actionCode=\"01\">\n");
-    sb.append("    <EmployeeID>%s</EmployeeID>\n".formatted(employeeId));
-    sb.append("    <ItemTypeCode>%s</ItemTypeCode>\n".formatted(entry.timeType()));
-    sb.append("    <DatePeriod>\n");
-    sb.append("      <StartDate>%s</StartDate>\n".formatted(entry.date()));
-    sb.append("      <EndDate>%s</EndDate>\n".formatted(entry.date()));
-    sb.append("    </DatePeriod>\n");
-    if (entry.startTime() != null && entry.endTime() != null) {
-        sb.append("    <TimePeriod>\n");
-        sb.append("      <StartTime>%s:00</StartTime>\n".formatted(entry.startTime()));
-        sb.append("      <EndTime>%s:00</EndTime>\n".formatted(entry.endTime()));
-        sb.append("    </TimePeriod>\n");
-    }
-    sb.append("    <Duration>%s</Duration>\n".formatted(toIsoDuration(entry.duration())));
-    if (entry.projectId() != null) {
-        sb.append("    <ProjectElementID>%s</ProjectElementID>\n".formatted(entry.projectId()));
-    }
-    if (entry.taskId() != null) {
-        sb.append("    <ServiceProductInternalID>%s</ServiceProductInternalID>\n".formatted(entry.taskId()));
-    }
-    if (entry.description() != null) {
-        sb.append("    <WorkDescriptionText>%s</WorkDescriptionText>\n".formatted(escapeXml(entry.description())));
-    }
-    sb.append("  </ActualEmployeeTime>\n");
-    sb.append("</glob:ActualEmployeeTimeBundleMaintainRequest_sync>");
-    return sb.toString();
+    var timePeriod = entry.startTime() != null && entry.endTime() != null
+        ? """
+              <TimePeriod>
+                <StartTime>%s:00</StartTime>
+                <EndTime>%s:00</EndTime>
+              </TimePeriod>
+          """.formatted(entry.startTime(), entry.endTime()) : "";
+    var project = entry.projectId() != null
+        ? "    <ProjectElementID>%s</ProjectElementID>\n".formatted(entry.projectId()) : "";
+    var task = entry.taskId() != null
+        ? "    <ServiceProductInternalID>%s</ServiceProductInternalID>\n".formatted(entry.taskId()) : "";
+    var desc = entry.description() != null
+        ? "    <WorkDescriptionText>%s</WorkDescriptionText>\n".formatted(escapeXml(entry.description())) : "";
+    return """
+        <glob:ActualEmployeeTimeBundleMaintainRequest_sync xmlns:glob="%s">
+          <BasicMessageHeader/>
+          <ActualEmployeeTime actionCode="01">
+            <EmployeeID>%s</EmployeeID>
+            <ItemTypeCode>%s</ItemTypeCode>
+            <DatePeriod>
+              <StartDate>%s</StartDate>
+              <EndDate>%s</EndDate>
+            </DatePeriod>
+            %s<Duration>%s</Duration>
+            %s%s%s</ActualEmployeeTime>
+        </glob:ActualEmployeeTimeBundleMaintainRequest_sync>""".formatted(
+            NS_GLOB, employeeId, entry.timeType(),
+            entry.date(), entry.date(),
+            timePeriod, toIsoDuration(entry.duration()),
+            project, task, desc);
 }
 
 // --- SOAP: FindActualEmployeeTimeByElements (query) ---
@@ -612,13 +570,12 @@ String escapeXml(String text) {
 
 // --- Duration calculation ---
 
-java.math.BigDecimal calculateDuration(String fromTime, String toTime, int breakMinutes) {
+double calculateDuration(String fromTime, String toTime, int breakMinutes) {
     var start = LocalTime.parse(fromTime, DateTimeFormatter.ofPattern("H:mm"));
     var end = LocalTime.parse(toTime, DateTimeFormatter.ofPattern("H:mm"));
     var totalMinutes = Duration.between(start, end).toMinutes() - breakMinutes;
     if (totalMinutes <= 0) Log.stop("End time must be after start time (minus break)");
-    return java.math.BigDecimal.valueOf(totalMinutes)
-        .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+    return totalMinutes / 60.0;
 }
 
 // --- Log command ---
@@ -637,17 +594,17 @@ void executeLog(ParsedArgs parsed) {
 
     LocalTime startTime = null, endTime = null;
     int breakMin = parsed.breakMinutes() != null ? Integer.parseInt(parsed.breakMinutes()) : defaultBreak;
-    java.math.BigDecimal duration;
+    double duration;
 
     if (parsed.fromVal() != null && parsed.toVal() != null) {
         startTime = LocalTime.parse(parsed.fromVal(), DateTimeFormatter.ofPattern("H:mm"));
         endTime = LocalTime.parse(parsed.toVal(), DateTimeFormatter.ofPattern("H:mm"));
         duration = calculateDuration(parsed.fromVal(), parsed.toVal(), breakMin);
     } else if (parsed.hours() != null) {
-        duration = new java.math.BigDecimal(parsed.hours());
+        duration = Double.parseDouble(parsed.hours());
     } else {
         var defaultHours = cfg("default.hours", "8");
-        duration = new java.math.BigDecimal(defaultHours);
+        duration = Double.parseDouble(defaultHours);
         Log.warning("No hours or time range specified, using default: " + defaultHours + "h");
     }
 
@@ -660,7 +617,7 @@ void executeLog(ParsedArgs parsed) {
     var body = buildMaintainBody(entry, employeeId);
 
     var details = new ArrayList<String>();
-    details.add("%sh on %s".formatted(duration, parsed.date()));
+    details.add("%.2fh on %s".formatted(duration, parsed.date()));
     if (project != null) details.add("project: " + project);
     if (task != null) details.add("task: " + task);
     Log.info("Logging " + String.join(", ", details));
@@ -669,19 +626,12 @@ void executeLog(ParsedArgs parsed) {
     }
 
     if (parsed.dryRun()) {
-        Log.warning("[DRY RUN] SOAP request would be:");
-        Log.debug("""
-            <?xml version="1.0" encoding="UTF-8"?>
-            <soapenv:Envelope xmlns:soapenv="%s" xmlns:glob="%s" xmlns:tlm="%s" xmlns:gdt="%s">
-              <soapenv:Header/>
-              <soapenv:Body>
-                %s
-              </soapenv:Body>
-            </soapenv:Envelope>""".formatted(NS_SOAP, NS_GLOB, NS_TLM, NS_GDT, body));
+        Log.warning("[DRY RUN] SOAP body would be:");
+        Log.debug(body);
         return;
     }
 
-    var response = soapCall(manageEndpoint(), ACTION_MAINTAIN, body, parsed.verbose());
+    var response = soapCall(endpoint("api.manage.url", "manageemployeetimein"), ACTION_MAINTAIN, body, parsed.verbose());
     var doc = parseXml(response);
     // Check for Log with errors
     var resultCode = extractText(doc, "BusinessDocumentProcessingResultCode");
@@ -710,8 +660,6 @@ void executeQuery(ParsedArgs parsed) {
     if (employeeId == null) Log.stop("sap.employee.id not configured");
 
     var today = LocalDate.now();
-    var weekFields = WeekFields.of(Locale.GERMANY);
-
     LocalDate from, to;
     if (parsed.fromVal() != null) {
         from = LocalDate.parse(parsed.fromVal());
@@ -732,7 +680,7 @@ void executeQuery(ParsedArgs parsed) {
     }
 
     var body = buildQueryBody(from, to, employeeId);
-    var response = soapCall(queryEndpoint(), ACTION_QUERY, body, parsed.verbose());
+    var response = soapCall(endpoint("api.query.url", "queryemployeetimein"), ACTION_QUERY, body, parsed.verbose());
     var entries = parseQueryResponse(response);
 
     if (entries.isEmpty()) {
@@ -790,15 +738,13 @@ List<TimeEntry> parseQueryResponse(String xml) {
             var date = startDateStr != null ? LocalDate.parse(startDateStr) : null;
             var startTime = parseOptionalTime(startTimeStr);
             var endTime = parseOptionalTime(endTimeStr);
-            java.math.BigDecimal duration;
+            double duration;
             if (durationStr != null && !durationStr.isBlank()) {
                 duration = fromIsoDuration(durationStr);
             } else if (startTime != null && endTime != null) {
-                var mins = Duration.between(startTime, endTime).toMinutes();
-                duration = java.math.BigDecimal.valueOf(Math.max(0, mins))
-                    .divide(java.math.BigDecimal.valueOf(60), 2, java.math.RoundingMode.HALF_UP);
+                duration = Math.max(0, Duration.between(startTime, endTime).toMinutes()) / 60.0;
             } else {
-                duration = java.math.BigDecimal.ZERO;
+                duration = 0;
             }
             entries.add(new TimeEntry(uuid, date, projectId, taskId,
                 startTime, endTime, 0, duration, desc, typeCode, status));
@@ -826,7 +772,7 @@ void printEntryTable(List<TimeEntry> entries) {
     for (var e : entries) {
         var fromStr = e.startTime() != null ? e.startTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
         var toStr = e.endTime() != null ? e.endTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
-        IO.println("%-12s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
+        IO.println("%-12s  %-7s  %-7s  %-12s  %-8s  %5.2f  %s".formatted(
             e.date(), fromStr, toStr,
             e.projectId() != null ? e.projectId() : "-",
             e.taskId() != null ? e.taskId() : "-",
@@ -836,19 +782,17 @@ void printEntryTable(List<TimeEntry> entries) {
 }
 
 void printSummary(List<TimeEntry> entries) {
-    var total = entries.stream()
-        .map(TimeEntry::duration)
-        .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+    var total = entries.stream().mapToDouble(TimeEntry::duration).sum();
     IO.println("");
-    Log.success("Total: %s hours (%d entries)".formatted(total, entries.size()));
+    Log.success("Total: %.2f hours (%d entries)".formatted(total, entries.size()));
 
     var byProject = entries.stream()
         .filter(e -> e.projectId() != null)
         .collect(Collectors.groupingBy(TimeEntry::projectId,
-            Collectors.reducing(java.math.BigDecimal.ZERO, TimeEntry::duration, java.math.BigDecimal::add)));
+            Collectors.summingDouble(TimeEntry::duration)));
     if (!byProject.isEmpty()) {
         Log.info("By project:");
-        byProject.forEach((p, h) -> Log.info("  %-12s  %s hours".formatted(p, h)));
+        byProject.forEach((p, h) -> Log.info("  %-12s  %.2f hours".formatted(p, h)));
     }
 }
 
@@ -879,7 +823,7 @@ void executeSubmit(ParsedArgs parsed) {
 
     // Query entries for the week
     var queryBody = buildQueryBody(monday, friday, employeeId);
-    var queryResponse = soapCall(queryEndpoint(), ACTION_QUERY, queryBody, parsed.verbose());
+    var queryResponse = soapCall(endpoint("api.query.url", "queryemployeetimein"), ACTION_QUERY, queryBody, parsed.verbose());
     var entries = parseQueryResponse(queryResponse);
 
     if (entries.isEmpty()) {
