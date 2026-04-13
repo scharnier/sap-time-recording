@@ -36,6 +36,7 @@ String version = "2026-03-25.1";
 record TimeEntry(
     String id,
     LocalDate date,
+    LocalDate endDate,
     String projectId,
     String taskId,
     LocalTime startTime,
@@ -608,7 +609,7 @@ void executeLog(ParsedArgs parsed) {
         Log.warning("No hours or time range specified, using default: " + defaultHours + "h");
     }
 
-    var entry = new TimeEntry(null, parsed.date(), project, task,
+    var entry = new TimeEntry(null, parsed.date(), parsed.date(), project, task,
         startTime, endTime, breakMin, duration, desc, timeType, "DRAFT");
 
     var employeeId = cfg("sap.employee.id");
@@ -736,6 +737,7 @@ List<TimeEntry> parseQueryResponse(String xml) {
                 }
             }
             var date = startDateStr != null ? LocalDate.parse(startDateStr) : null;
+            var endDate = endDateStr != null ? LocalDate.parse(endDateStr) : date;
             var startTime = parseOptionalTime(startTimeStr);
             var endTime = parseOptionalTime(endTimeStr);
             double duration;
@@ -746,7 +748,7 @@ List<TimeEntry> parseQueryResponse(String xml) {
             } else {
                 duration = 0;
             }
-            entries.add(new TimeEntry(uuid, date, projectId, taskId,
+            entries.add(new TimeEntry(uuid, date, endDate, projectId, taskId,
                 startTime, endTime, 0, duration, desc, typeCode, status));
         }
     } catch (Exception e) {
@@ -776,16 +778,23 @@ void printEntryTable(List<TimeEntry> entries) {
             return a.startTime().compareTo(b.startTime());
         })
         .toList();
-    Log.user("%-12s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
+    Log.user("%-24s  %-7s  %-7s  %-12s  %-8s  %5s  %s".formatted(
         "Date", "From", "To", "Project", "Task", "Hours", "Description"));
-    Log.user("-".repeat(80));
+    Log.user("-".repeat(92));
     for (var e : sorted) {
         var isVacation = "DE0031".equals(e.timeType());
+        var isSickness = e.timeType() != null && (e.timeType().equals("DE0050") || e.timeType().equals("DE0051") || e.timeType().equals("DE0052") || e.timeType().equals("DE0044"));
         var fromStr = e.startTime() != null ? e.startTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
         var toStr = e.endTime() != null ? e.endTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "  -  ";
-        var descStr = isVacation ? "** VACATION **" : (e.description() != null ? e.description() : "");
-        IO.println("%-12s  %-7s  %-7s  %-12s  %-8s  %5.2f  %s".formatted(
-            e.date(), fromStr, toStr,
+        var descStr = isVacation ? "** VACATION **" : (isSickness ? "** SICKNESS **" : (e.description() != null ? e.description() : ""));
+        
+        String dateStr = e.date() != null ? e.date().toString() : "";
+        if (e.endDate() != null && !e.endDate().equals(e.date())) {
+            dateStr += " to " + e.endDate().toString();
+        }
+
+        IO.println("%-24s  %-7s  %-7s  %-12s  %-8s  %5.2f  %s".formatted(
+            dateStr, fromStr, toStr,
             e.projectId() != null ? e.projectId() : "-",
             e.taskId() != null ? e.taskId() : "-",
             e.duration(),
